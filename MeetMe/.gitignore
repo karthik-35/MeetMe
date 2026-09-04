@@ -1,0 +1,10 @@
+# Xcode
+xcuserdata/
+DerivedData/
+*.xcuserstate
+
+# whisper.cpp static libs + model files — these are large, machine-built or
+# downloaded artifacts, not source. See the Stage 2 build notes for how to
+# regenerate ThirdParty/whisper/lib/*.a and re-download the model file.
+ThirdParty/whisper/lib/
+ThirdParty/whisper/models/
