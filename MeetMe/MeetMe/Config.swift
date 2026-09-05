@@ -4,9 +4,11 @@
 //
 //  All the tunable knobs for the app live here, in one place.
 //
-//  For now this is a plain `struct` with default values. In Stage 5 we'll turn it
-//  into something the Settings screen can edit at runtime; keeping every knob in
-//  one type from the start means that change stays small.
+//  This is a plain `struct` with default values, and (as of Stage 5) `Codable`
+//  so `MeetingCoordinator` can save it to UserDefaults and reload it next
+//  launch — that's what lets SettingsView's edits "just work" without a
+//  rebuild. Keeping every knob in one type from the start means that change
+//  stayed small.
 //
 
 import Foundation
@@ -16,7 +18,11 @@ import Foundation
 // `nonisolated` because Transcriber reads `modelFilename` from a background
 // (non-main-actor) context, and this project defaults every declaration to
 // the main actor otherwise.
-nonisolated enum WhisperModelSize: String, CaseIterable, Identifiable, Codable, Sendable {
+//
+// `Equatable` is what lets MeetingCoordinator notice "the model size actually
+// changed" in Config's `didSet` (see SettingsView.swift) and only reload the
+// whisper model then, instead of on every unrelated settings edit.
+nonisolated enum WhisperModelSize: String, CaseIterable, Identifiable, Codable, Sendable, Equatable {
     case tiny
     case base
     case small
@@ -39,8 +45,9 @@ nonisolated enum WhisperModelSize: String, CaseIterable, Identifiable, Codable, 
 }
 
 /// `Sendable` means "safe to hand between threads" — this struct is just values,
-/// so it qualifies, which lets the background audio code read it.
-struct Config: Sendable {
+/// so it qualifies, which lets the background audio code read it. `Codable`
+/// lets MeetingCoordinator serialize it to JSON for UserDefaults.
+struct Config: Sendable, Codable {
 
     // MARK: - Who we're listening for
 
@@ -52,6 +59,13 @@ struct Config: Sendable {
     /// literally "car teak" or "cartier". Every string here is compared against
     /// the transcript, so add whatever you see go wrong in real meetings.
     ///
+    /// "cartik" was added after real Stage 2 testing: whisper's base.en model
+    /// transcribed both "Karthik" and "Kar-teek" as "Cartik" — a completely
+    /// different spelling that NameMatcher's fuzzy scoring alone would never
+    /// have connected back to "Karthik" (see NameMatcher.swift for why). The
+    /// rest of the new entries are the same mishearing pattern (k → c, dropped
+    /// "h") applied preemptively to the other spellings already in this list.
+    ///
     /// Keep these lowercase — the matcher lowercases everything before comparing.
     var nameVariants: [String] = [
         "karthik",
@@ -62,6 +76,10 @@ struct Config: Sendable {
         "kartick",
         "karthick",
         "car tick",
+        "cartik",
+        "kartic",
+        "karthic",
+        "khartik",
     ]
 
     // MARK: - Audio capture (Stage 1)

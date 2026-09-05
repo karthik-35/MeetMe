@@ -4,10 +4,22 @@
 //
 //  The object that owns the pipeline and the state the UI draws.
 //
-//  As of Stage 2, the pipeline is:
-//      AudioCapture → Transcriber → log it
-//  Stages 3–4 will extend the end:
+//  As of Stage 4, the full pipeline is live:
 //      AudioCapture → Transcriber → NameMatcher → Notifier
+//  Every stage still logs what it's doing, so the Activity log doubles as a
+//  window into the pipeline for tuning Config values against real meetings.
+//
+//  Stage 5 adds SettingsView, which edits `config` directly (it's a `var` you
+//  can bind SwiftUI controls to). Config's `didSet` below is what makes those
+//  edits "just take effect" without a rebuild: it persists the new value to
+//  UserDefaults and pokes whichever dependent object needs to know (Notifier's
+//  cooldown, or a reloaded Transcriber if the model size changed). One knob is
+//  deliberately *not* editable from Settings: `chunkDurationSeconds`. AudioCapture
+//  bakes that number into its internal buffer sizing at construction time, and
+//  there's no clean way to resize an in-progress buffer mid-recording — changing
+//  it would mean tearing down and rebuilding AudioCapture while it might be
+//  actively capturing, which is more risk than this knob is worth for a personal
+//  tool. It's still in Config and still safe to change in code + rebuild.
 //
 //  ─────────────────────────────────────────────────────────────────────────────
 //  THREADING, PLAINLY
@@ -19,7 +31,9 @@
 //    2. Transcription (Stage 2) — slow, CPU-heavy. `Transcriber` is an `actor`,
 //       which gives it its own background execution context automatically —
 //       see the big comment at the top of Transcriber.swift for why.
-//    3. UI updates — SwiftUI requires these on the main thread, always.
+//    3. Notifying (Stage 4) — fast and local, so `Notifier` deliberately stays
+//       on the main actor instead; see the comment at the top of that file.
+//    4. UI updates — SwiftUI requires these on the main thread, always.
 //
 //  This whole class is marked `@MainActor`, which tells Swift "every method and
 //  property here runs on the main thread". That makes UI updates automatically
@@ -41,28 +55,34 @@ struct LogEntry: Identifiable {
         case audio      // "captured N seconds"
         case transcript // text whisper actually heard
         case quiet      // chunk had no detectable speech
+        case match      // NameMatcher found your name above threshold
+        case notification // an actual alert was sent (or why it wasn't)
         case warning    // something the user should notice
         case error      // something broke
 
         var symbolName: String {
             switch self {
-            case .info:       return "info.circle"
-            case .audio:      return "waveform"
-            case .transcript: return "text.bubble"
-            case .quiet:      return "moon.zzz"
-            case .warning:    return "exclamationmark.triangle"
-            case .error:      return "xmark.octagon"
+            case .info:         return "info.circle"
+            case .audio:        return "waveform"
+            case .transcript:   return "text.bubble"
+            case .quiet:        return "moon.zzz"
+            case .match:        return "person.wave.2.fill"
+            case .notification: return "bell.badge.fill"
+            case .warning:      return "exclamationmark.triangle"
+            case .error:        return "xmark.octagon"
             }
         }
 
         var color: Color {
             switch self {
-            case .info:       return .secondary
-            case .audio:      return .accentColor
-            case .transcript: return .primary
-            case .quiet:      return .secondary
-            case .warning:    return .orange
-            case .error:      return .red
+            case .info:         return .secondary
+            case .audio:        return .accentColor
+            case .transcript:   return .primary
+            case .quiet:        return .secondary
+            case .match:        return .green
+            case .notification: return .blue
+            case .warning:      return .orange
+            case .error:        return .red
             }
         }
     }
@@ -128,6 +148,16 @@ final class MeetingCoordinator {
         case failed(String)
     }
 
+    /// Whether we've been granted permission to post notifications. Distinct
+    /// from a plain Bool so the UI can tell "haven't asked yet" (the brief
+    /// window right after launch) apart from "asked and was refused" — only
+    /// the latter is worth showing the user a warning about.
+    enum NotificationPermissionState: Equatable {
+        case notRequested
+        case granted
+        case denied
+    }
+
     // MARK: Published state (the UI reads these)
 
     private(set) var status: Status = .idle
@@ -142,12 +172,35 @@ final class MeetingCoordinator {
     private(set) var lastChunkLevel: Float = 0
 
     private(set) var transcriberState: TranscriberState = .loading
+    private(set) var notificationPermissionState: NotificationPermissionState = .notRequested
 
     var isRunning: Bool { status == .listening || status == .starting }
 
+    /// The live, editable configuration. SettingsView binds directly to this
+    /// (e.g. `$coordinator.config.myName`), and every edit runs through
+    /// `didSet` below — that's the one place that makes a Settings change
+    /// actually take effect, instead of just sitting in memory unused.
+    var config: Config {
+        didSet {
+            persistConfig()
+
+            // Notifier holds its own mutable copy of the cooldown rather than
+            // reading Config each time, so a change here has to be pushed in.
+            notifier.cooldownSeconds = config.notificationCooldownSeconds
+
+            // Reloading the whisper model takes real time (reading a large file
+            // off disk) and briefly stops transcription, so only do it when the
+            // model size actually changed — not on every unrelated edit, like
+            // typing a new name variant, which would otherwise re-trigger this
+            // on every keystroke.
+            if oldValue.whisperModelSize != config.whisperModelSize {
+                Task { await loadTranscriber() }
+            }
+        }
+    }
+
     // MARK: Dependencies
 
-    private let config: Config
     private let capture: AudioCapture
 
     /// `nil` until `loadTranscriber()` finishes. Optional (rather than
@@ -155,12 +208,33 @@ final class MeetingCoordinator {
     /// launch — where the model genuinely isn't loaded yet.
     private var transcriber: Transcriber?
 
+    /// Rebuilt from the current `config` on every access rather than cached,
+    /// so a Settings edit to `myName`, `nameVariants`, or `fuzzyMatchThreshold`
+    /// is reflected on the very next chunk with no extra plumbing. This is
+    /// cheap enough to not matter: NameMatcher's `init` just lowercases and
+    /// stores a dozen short strings, once every few seconds.
+    private var nameMatcher: NameMatcher { NameMatcher(config: config) }
+
+    /// Owns its own cooldown state — see Notifier.swift.
+    private let notifier: Notifier
+
     /// Keep the log from growing without bound during a two-hour meeting.
     private let maxLogEntries = 200
 
-    init(config: Config = .default) {
+    /// Where Config is saved between launches, so Settings edits survive a
+    /// quit/relaunch instead of resetting to defaults every time.
+    ///
+    /// Not `private` — MeetMeTests reads this (via `@testable import`) to test
+    /// persistence directly against the real UserDefaults key, without needing
+    /// to spin up a whole MeetingCoordinator (which would also try to load the
+    /// whisper model and prompt for notification permission — unnecessary
+    /// overhead for what's really just testing a save/load round-trip).
+    static let configDefaultsKey = "com.karthik.MeetMe.config"
+
+    init(config: Config = MeetingCoordinator.loadPersistedConfig()) {
         self.config = config
         self.capture = AudioCapture(chunkDurationSeconds: config.chunkDurationSeconds)
+        self.notifier = Notifier(cooldownSeconds: config.notificationCooldownSeconds)
 
         // These closures fire on AudioCapture's background queue. `[weak self]`
         // avoids a retain cycle (capture holds the closure, the closure holds self,
@@ -177,12 +251,31 @@ final class MeetingCoordinator {
             }
         }
 
-        // Load the whisper model now, as soon as the app launches, rather than
-        // waiting for the user to press Start. Model loading takes on the order
-        // of a second — doing it here means it's already warm by the time a
-        // meeting starts, so the very first chunk isn't stuck behind it.
+        // Load the whisper model and ask for notification permission now, as
+        // soon as the app launches, rather than waiting for the user to press
+        // Start. Both take a moment (model loading reads a ~150 MB file off
+        // disk; the permission prompt needs a human to click something) — doing
+        // them here means both are already resolved by the time a real match
+        // happens during a meeting.
+        //
+        // `async let` runs the two at the same time rather than one after the
+        // other — they don't depend on each other, so there's no reason to
+        // make one wait for the other to finish first.
         Task {
-            await loadTranscriber()
+            async let transcriberLoad: Void = loadTranscriber()
+            async let notificationRequest: Void = requestNotificationPermission()
+            _ = await (transcriberLoad, notificationRequest)
+        }
+    }
+
+    /// Requests notification permission once, at startup. `Notifier` shows the
+    /// system permission prompt the first time this runs; if the user already
+    /// answered it in a previous launch, this just reflects that answer back.
+    private func requestNotificationPermission() async {
+        let granted = await notifier.requestPermission()
+        notificationPermissionState = granted ? .granted : .denied
+        if !granted {
+            appendLog(.warning, "Notification permission not granted — matches will be logged but no alert will be shown.")
         }
     }
 
@@ -246,6 +339,42 @@ final class MeetingCoordinator {
 
     func refreshPermissionStatus() {
         hasScreenRecordingPermission = AudioCapture.hasPermission()
+        Task {
+            await notifier.refreshPermissionStatus()
+            notificationPermissionState = notifier.hasPermission ? .granted : .denied
+        }
+    }
+
+    // MARK: - Settings persistence
+
+    /// Restores whatever was last saved from Settings, or `Config.default` if
+    /// this is the first launch ever (nothing saved yet) or the saved data
+    /// can't be decoded (e.g. after a Config field changes shape in a future
+    /// version — silently falling back beats crashing on launch).
+    ///
+    /// This is a `static func`, not an instance method, because it needs to
+    /// run *before* there's a `self` to call it on — it's used as `init`'s
+    /// default argument value, so the app can just say `MeetingCoordinator()`
+    /// and automatically get whatever was saved last time.
+    static func loadPersistedConfig() -> Config {
+        guard let data = UserDefaults.standard.data(forKey: configDefaultsKey),
+              let decoded = try? JSONDecoder().decode(Config.self, from: data) else {
+            return .default
+        }
+        return decoded
+    }
+
+    private func persistConfig() {
+        guard let data = try? JSONEncoder().encode(config) else { return }
+        UserDefaults.standard.set(data, forKey: Self.configDefaultsKey)
+    }
+
+    /// Wired to Settings' "Reset to Defaults" button. Goes through the same
+    /// `config` setter as any other edit, so it persists and reloads the
+    /// model/cooldown exactly like a manual change would.
+    func resetConfigToDefaults() {
+        config = .default
+        appendLog(.info, "Settings reset to defaults.")
     }
 
     // MARK: - Pipeline
@@ -290,10 +419,47 @@ final class MeetingCoordinator {
         switch result {
         case .text(let text):
             appendLog(.transcript, "Chunk #\(chunkNumber): \"\(text)\"")
+            checkForNameMatch(in: text)
         case .noSpeechDetected:
             appendLog(.quiet, "Chunk #\(chunkNumber): (no speech detected)")
         case .failed(let reason):
             appendLog(.error, "Chunk #\(chunkNumber) transcription failed: \(reason)")
+        }
+    }
+
+    /// Runs the transcribed text through NameMatcher and, if it finds your
+    /// name, asks Notifier to alert about it.
+    ///
+    /// Non-matches are intentionally not logged at all — with a chunk arriving
+    /// every few seconds, logging every "no match" would drown out the signal
+    /// you actually care about.
+    private func checkForNameMatch(in text: String) {
+        guard let match = nameMatcher.findMatch(in: text) else { return }
+
+        let confidence = Int(match.confidence.rounded())
+        appendLog(.match,
+                  "Possible match: '\(match.matchedText)' (confidence \(confidence)) "
+                  + "in: '\(match.snippet)'")
+
+        // Notifier itself decides whether this actually goes out (permission,
+        // cooldown) — our job here is just to reflect whatever it decided into
+        // the log, so cooldown/threshold tuning has something to look at.
+        Task {
+            let outcome = await notifier.notify(match: match)
+            handleNotificationOutcome(outcome)
+        }
+    }
+
+    private func handleNotificationOutcome(_ outcome: NotificationOutcome) {
+        switch outcome {
+        case .sent:
+            appendLog(.notification, "Notification sent.")
+        case .skippedCooldown(let secondsRemaining):
+            appendLog(.info, "Notification skipped — cooldown active (\(Int(secondsRemaining.rounded()))s remaining).")
+        case .permissionDenied:
+            appendLog(.warning, "Notification skipped — permission not granted. Enable it in System Settings › Notifications › MeetMe.")
+        case .failed(let reason):
+            appendLog(.error, "Failed to send notification: \(reason)")
         }
     }
 

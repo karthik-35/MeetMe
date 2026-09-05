@@ -6,11 +6,27 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXContainerItemProxy section */
+		CBC39B10FEC24FE1BC13931C /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = D013D651304B376D003297E9 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = D013D658304B376D003297E9;
+			remoteInfo = MeetMe;
+		};
+/* End PBXContainerItemProxy section */
+
 /* Begin PBXFileReference section */
 		D013D659304B376D003297E9 /* MeetMe.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MeetMe.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		E8EF28B19104480E8A5BC549 /* MeetMeTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MeetMeTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
+		1B3A868C5DE24416BFB37979 /* MeetMeTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = MeetMeTests;
+			sourceTree = "<group>";
+		};
 		D013D65B304B376D003297E9 /* MeetMe */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = MeetMe;
@@ -26,6 +42,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		FF0C47A9728C458CB6AAFAAC /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -33,6 +56,7 @@
 			isa = PBXGroup;
 			children = (
 				D013D65B304B376D003297E9 /* MeetMe */,
+				1B3A868C5DE24416BFB37979 /* MeetMeTests */,
 				D013D65A304B376D003297E9 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -41,6 +65,7 @@
 			isa = PBXGroup;
 			children = (
 				D013D659304B376D003297E9 /* MeetMe.app */,
+				E8EF28B19104480E8A5BC549 /* MeetMeTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -48,6 +73,29 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		5F7A6A2210484AF3A011D341 /* MeetMeTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 272CD3DED15E4CFAB8B783D5 /* Build configuration list for PBXNativeTarget "MeetMeTests" */;
+			buildPhases = (
+				E0F3B558A6CF4D7B9D92E09F /* Sources */,
+				FF0C47A9728C458CB6AAFAAC /* Frameworks */,
+				FF9D38FE8BB5437C90EB467D /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				C5C2C75919D144DDA77C2877 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				1B3A868C5DE24416BFB37979 /* MeetMeTests */,
+			);
+			name = MeetMeTests;
+			packageProductDependencies = (
+			);
+			productName = MeetMeTests;
+			productReference = E8EF28B19104480E8A5BC549 /* MeetMeTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 		D013D658304B376D003297E9 /* MeetMe */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = D013D664304B376D003297E9 /* Build configuration list for PBXNativeTarget "MeetMe" */;
@@ -80,6 +128,10 @@
 				LastSwiftUpdateCheck = 2660;
 				LastUpgradeCheck = 2660;
 				TargetAttributes = {
+					5F7A6A2210484AF3A011D341 = {
+						CreatedOnToolsVersion = 26.6;
+						TestTargetID = D013D658304B376D003297E9;
+					};
 					D013D658304B376D003297E9 = {
 						CreatedOnToolsVersion = 26.6;
 					};
@@ -100,12 +152,20 @@
 			projectRoot = "";
 			targets = (
 				D013D658304B376D003297E9 /* MeetMe */,
+				5F7A6A2210484AF3A011D341 /* MeetMeTests */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
 		D013D657304B376D003297E9 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		FF9D38FE8BB5437C90EB467D /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -122,9 +182,58 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		E0F3B558A6CF4D7B9D92E09F /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
+/* Begin PBXTargetDependency section */
+		C5C2C75919D144DDA77C2877 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = D013D658304B376D003297E9 /* MeetMe */;
+			targetProxy = CBC39B10FEC24FE1BC13931C /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
 /* Begin XCBuildConfiguration section */
+		70A6DB27650E41DEA121328C /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 37PJN4HB5R;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.karthik.MeetMeTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/MeetMe.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/MeetMe";
+			};
+			name = Debug;
+		};
+		BA09BA36AF624B04933080C9 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 37PJN4HB5R;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.karthik.MeetMeTests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/MeetMe.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/MeetMe";
+			};
+			name = Release;
+		};
 		D013D662304B376D003297E9 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -178,10 +287,13 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
-				MACOSX_DEPLOYMENT_TARGET = 26.5;
 				HEADER_SEARCH_PATHS = "$(PROJECT_DIR)/ThirdParty/whisper/include";
 				LIBRARY_SEARCH_PATHS = "$(PROJECT_DIR)/ThirdParty/whisper/lib";
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MACOSX_DEPLOYMENT_TARGET = 26.5;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
 				OTHER_LDFLAGS = (
 					"-lwhisper",
 					"-lggml",
@@ -190,14 +302,11 @@
 					"-lggml-blas",
 					"-lc++",
 					"-framework",
-					"Accelerate",
+					Accelerate,
 				);
-				SWIFT_OBJC_BRIDGING_HEADER = "MeetMe/MeetMe-Bridging-Header.h";
-				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
-				MTL_FAST_MATH = YES;
-				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = macosx;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OBJC_BRIDGING_HEADER = "MeetMe/MeetMe-Bridging-Header.h";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 			};
 			name = Debug;
@@ -249,10 +358,12 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
-				MACOSX_DEPLOYMENT_TARGET = 26.5;
 				HEADER_SEARCH_PATHS = "$(PROJECT_DIR)/ThirdParty/whisper/include";
 				LIBRARY_SEARCH_PATHS = "$(PROJECT_DIR)/ThirdParty/whisper/lib";
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MACOSX_DEPLOYMENT_TARGET = 26.5;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
 				OTHER_LDFLAGS = (
 					"-lwhisper",
 					"-lggml",
@@ -261,13 +372,11 @@
 					"-lggml-blas",
 					"-lc++",
 					"-framework",
-					"Accelerate",
+					Accelerate,
 				);
-				SWIFT_OBJC_BRIDGING_HEADER = "MeetMe/MeetMe-Bridging-Header.h";
-				MTL_ENABLE_DEBUG_INFO = NO;
-				MTL_FAST_MATH = YES;
 				SDKROOT = macosx;
 				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OBJC_BRIDGING_HEADER = "MeetMe/MeetMe-Bridging-Header.h";
 			};
 			name = Release;
 		};
@@ -340,6 +449,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		272CD3DED15E4CFAB8B783D5 /* Build configuration list for PBXNativeTarget "MeetMeTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				70A6DB27650E41DEA121328C /* Debug */,
+				BA09BA36AF624B04933080C9 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		D013D654304B376D003297E9 /* Build configuration list for PBXProject "MeetMe" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (

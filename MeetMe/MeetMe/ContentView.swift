@@ -2,14 +2,21 @@
 //  ContentView.swift
 //  MeetMe
 //
-//  Stage 1 UI: just enough to prove audio capture works.
-//  A permission banner, a start/stop button, a status light, and a live log.
+//  As of Stage 4, this shows the whole pipeline: permission banners for both
+//  Screen Recording and Notifications, a start/stop button, a status light,
+//  and a live log covering every stage from raw audio to a sent notification.
 //
 
 import SwiftUI
 
 struct ContentView: View {
     @Environment(MeetingCoordinator.self) private var coordinator
+
+    /// The standard SwiftUI action for opening whatever window the app's
+    /// `Settings` scene declares (see MeetMeApp.swift) — this is what the gear
+    /// button below calls. It's an environment value because "how a Settings
+    /// window opens" is a platform detail SwiftUI handles for you.
+    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -20,8 +27,12 @@ struct ContentView: View {
             if case .failed(let reason) = coordinator.transcriberState {
                 modelMissingCard(reason: reason)
             }
+            if coordinator.notificationPermissionState == .denied {
+                notificationPermissionCard
+            }
             controls
             transcriberStatusLine
+            notificationStatusLine
             Divider()
             logView
         }
@@ -38,12 +49,22 @@ struct ContentView: View {
     // MARK: - Sections
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("MeetMe")
-                .font(.largeTitle.bold())
-            Text("Listens to your meeting audio and tells you when your name comes up.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("MeetMe")
+                    .font(.largeTitle.bold())
+                Text("Listens to your meeting audio and tells you when your name comes up.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button {
+                openSettings()
+            } label: {
+                Image(systemName: "gearshape")
+            }
+            .buttonStyle(.borderless)
+            .help("Settings (⌘,)")
         }
     }
 
@@ -99,6 +120,22 @@ struct ContentView: View {
         }
     }
 
+    /// A quiet one-line status once notification permission is resolved.
+    /// Nothing shows while it's still `.notRequested` (the brief moment right
+    /// after launch) or `.denied` (the card above already covers that case).
+    private var notificationStatusLine: some View {
+        HStack(spacing: 6) {
+            if coordinator.notificationPermissionState == .granted {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                    .font(.caption)
+                Text("Notifications enabled")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
     /// Shown only if the model file itself is missing or failed to load — a
     /// separate, more serious card than the quiet status line above, since
     /// nothing will transcribe at all until this is fixed.
@@ -121,6 +158,32 @@ struct ContentView: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    /// Shown only if notification permission was actually asked for and
+    /// refused. Matches are still found and logged either way — this only
+    /// affects whether Stage 4's actual alert banner can appear.
+    private var notificationPermissionCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Notifications are turned off", systemImage: "bell.slash.fill")
+                .font(.headline)
+
+            Text("""
+            MeetMe can still detect your name and log it below, but without \
+            notification permission it can't show you an alert when it happens.
+            """)
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+
+            Button("Open Notification Settings") {
+                openNotificationSettings()
+            }
+            .controlSize(.small)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
     }
 
     private var controls: some View {
@@ -231,6 +294,12 @@ struct ContentView: View {
         // Deep link straight to the right pane of System Settings.
         let url = URL(string:
             "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!
+        NSWorkspace.shared.open(url)
+    }
+
+    private func openNotificationSettings() {
+        let url = URL(string:
+            "x-apple.systempreferences:com.apple.preference.notifications")!
         NSWorkspace.shared.open(url)
     }
 }
