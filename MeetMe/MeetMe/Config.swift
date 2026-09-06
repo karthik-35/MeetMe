@@ -110,6 +110,13 @@ struct Config: Sendable, Codable {
     /// name five times in a row doesn't turn into five separate banners.
     var notificationCooldownSeconds: TimeInterval = 30
 
+    /// Your ntfy.sh topic (see https://ntfy.sh/docs/) — posting to
+    /// `https://ntfy.sh/<topic>` pushes an alert to every device subscribed to
+    /// that topic, which is how a match reaches your phone rather than just
+    /// this Mac's own Notification Center. Leave blank to skip phone alerts
+    /// entirely; the local macOS notification still fires either way.
+    var ntfyTopic: String = "karthik-meetingping"
+
     // MARK: -
 
     /// The single shared configuration the app runs with.

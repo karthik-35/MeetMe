@@ -184,9 +184,10 @@ final class MeetingCoordinator {
         didSet {
             persistConfig()
 
-            // Notifier holds its own mutable copy of the cooldown rather than
+            // Notifier holds its own mutable copies of these rather than
             // reading Config each time, so a change here has to be pushed in.
             notifier.cooldownSeconds = config.notificationCooldownSeconds
+            notifier.ntfyTopic = config.ntfyTopic
 
             // Reloading the whisper model takes real time (reading a large file
             // off disk) and briefly stops transcription, so only do it when the
@@ -234,7 +235,8 @@ final class MeetingCoordinator {
     init(config: Config = MeetingCoordinator.loadPersistedConfig()) {
         self.config = config
         self.capture = AudioCapture(chunkDurationSeconds: config.chunkDurationSeconds)
-        self.notifier = Notifier(cooldownSeconds: config.notificationCooldownSeconds)
+        self.notifier = Notifier(cooldownSeconds: config.notificationCooldownSeconds,
+                                  ntfyTopic: config.ntfyTopic)
 
         // These closures fire on AudioCapture's background queue. `[weak self]`
         // avoids a retain cycle (capture holds the closure, the closure holds self,

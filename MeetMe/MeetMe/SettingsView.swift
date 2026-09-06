@@ -110,6 +110,14 @@ struct SettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+
+                VStack(alignment: .leading) {
+                    TextField("ntfy.sh topic", text: $coordinator.config.ntfyTopic)
+                        .textFieldStyle(.roundedBorder)
+                    Text("Posts to ntfy.sh/<topic> so a match also reaches your phone. Leave blank to skip phone alerts.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             Section("Whisper Model") {

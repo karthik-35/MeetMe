@@ -43,6 +43,10 @@ final class Notifier {
     /// the very next `notify` call reads whatever this currently holds.
     var cooldownSeconds: TimeInterval
 
+    /// Your ntfy.sh topic. Same "just write the new value in" pattern as
+    /// `cooldownSeconds` above — MeetingCoordinator pushes Config edits here.
+    var ntfyTopic: String
+
     /// When the last notification actually went out. `nil` until the first one
     /// does, so the very first match is never held back by a cooldown that
     /// hasn't started yet.
@@ -50,8 +54,9 @@ final class Notifier {
 
     private(set) var hasPermission = false
 
-    init(cooldownSeconds: TimeInterval) {
+    init(cooldownSeconds: TimeInterval, ntfyTopic: String) {
         self.cooldownSeconds = cooldownSeconds
+        self.ntfyTopic = ntfyTopic
     }
 
     // MARK: - Permission
@@ -81,37 +86,108 @@ final class Notifier {
 
     // MARK: - Notifying
 
-    /// Attempts to notify about `match`. Always returns what actually
-    /// happened, so the caller can log something more useful than a bare
-    /// "didn't send" — that's the whole point of tuning
-    /// `notificationCooldownSeconds` against what you see in the log.
+    /// Attempts to notify about `match` on both channels: a local macOS
+    /// notification, and a push via ntfy.sh so it also reaches your phone.
+    /// Always returns what happened to the *local* notification specifically,
+    /// so the caller can log something more useful than a bare "didn't send"
+    /// — that's the whole point of tuning `notificationCooldownSeconds`
+    /// against what you see in the log. The ntfy.sh attempt logs its own
+    /// outcome directly to the console (see `sendNtfyNotification` below)
+    /// rather than folding into this return value, since it's a second,
+    /// independent channel with its own failure modes (network, topic typo,
+    /// missing sandbox entitlement) that aren't about local permission/cooldown.
+    ///
+    /// ntfy deliberately does NOT require `hasPermission` — that flag is
+    /// about the macOS notification banner specifically. If you've denied
+    /// local notifications but ntfy.sh is configured, your phone should
+    /// still get the alert.
     @discardableResult
     func notify(match: NameMatch) async -> NotificationOutcome {
-        guard hasPermission else { return .permissionDenied }
-
         if let remaining = Self.cooldownRemaining(cooldown: cooldownSeconds,
                                                    lastNotificationDate: lastNotificationDate,
                                                    now: Date()) {
             return .skippedCooldown(secondsRemaining: remaining)
         }
 
-        let content = UNMutableNotificationContent()
-        content.title = "Your name was mentioned!"
-        content.body = match.snippet
-        content.sound = .default
+        // Mark the attempt now, before either channel runs, so the cooldown
+        // measures "since we last tried to alert you" rather than "since the
+        // local banner specifically succeeded" — otherwise a denied local
+        // permission would mean the cooldown never engages at all.
+        lastNotificationDate = Date()
 
-        // `trigger: nil` means "post immediately" — there's nothing to schedule
-        // here, this is a live alert about speech that just happened.
-        let request = UNNotificationRequest(identifier: UUID().uuidString,
-                                            content: content,
-                                            trigger: nil)
+        async let ntfySend: Void = sendNtfyNotification(match: match)
+
+        let localOutcome: NotificationOutcome
+        if hasPermission {
+            let content = UNMutableNotificationContent()
+            content.title = "Your name was mentioned!"
+            content.body = match.snippet
+            content.sound = .default
+
+            // `trigger: nil` means "post immediately" — there's nothing to
+            // schedule here, this is a live alert about speech that just happened.
+            let request = UNNotificationRequest(identifier: UUID().uuidString,
+                                                content: content,
+                                                trigger: nil)
+            do {
+                try await UNUserNotificationCenter.current().add(request)
+                localOutcome = .sent
+            } catch {
+                log.error("Failed to post local notification: \(error.localizedDescription)")
+                localOutcome = .failed(error.localizedDescription)
+            }
+        } else {
+            localOutcome = .permissionDenied
+        }
+
+        await ntfySend
+        return localOutcome
+    }
+
+    /// Posts to ntfy.sh (https://ntfy.sh/docs/publish/) so the alert reaches
+    /// a subscribed phone, not just this Mac. Heavily logged with `print` —
+    /// temporary, deliberately loud diagnostics for confirming this actually
+    /// fires end to end; fine to dial back to `log.debug` once confirmed working.
+    private func sendNtfyNotification(match: NameMatch) async {
+        let topic = ntfyTopic.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !topic.isEmpty else {
+            print("[ntfy] Skipped: no topic configured (Config.ntfyTopic is blank).")
+            return
+        }
+
+        guard let url = URL(string: "https://ntfy.sh/\(topic)") else {
+            print("[ntfy] Skipped: '\(topic)' did not form a valid URL.")
+            return
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.httpBody = Data(match.snippet.utf8)
+        request.setValue("Your name was mentioned!", forHTTPHeaderField: "Title")
+        request.setValue("default", forHTTPHeaderField: "Priority")
+        request.setValue("loudspeaker", forHTTPHeaderField: "Tags")
+
+        print("[ntfy] POST \(url.absoluteString)  topic='\(topic)'  body='\(match.snippet)'")
+
         do {
-            try await UNUserNotificationCenter.current().add(request)
-            lastNotificationDate = Date()
-            return .sent
+            let (responseData, response) = try await URLSession.shared.data(for: request)
+            let responseText = String(data: responseData, encoding: .utf8) ?? "<non-UTF8 body, \(responseData.count) bytes>"
+            if let httpResponse = response as? HTTPURLResponse {
+                print("[ntfy] Response: HTTP \(httpResponse.statusCode) — \(responseText)")
+                if !(200...299).contains(httpResponse.statusCode) {
+                    log.error("ntfy.sh returned HTTP \(httpResponse.statusCode): \(responseText)")
+                }
+            } else {
+                print("[ntfy] Response was not HTTP: \(response) — body: \(responseText)")
+            }
         } catch {
-            log.error("Failed to post notification: \(error.localizedDescription)")
-            return .failed(error.localizedDescription)
+            // A sandboxed app missing com.apple.security.network.client fails
+            // right here, typically with a "not permitted" / "not connected"
+            // NSURLError before any packet leaves the machine — that failure
+            // looks identical to a real offline network, which is why this is
+            // printed rather than silently caught.
+            print("[ntfy] Request failed: \(error)")
+            log.error("ntfy.sh request failed: \(error.localizedDescription)")
         }
     }
 
