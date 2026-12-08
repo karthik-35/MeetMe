@@ -31,12 +31,12 @@
 //    2. Transcription (Stage 2) — slow, CPU-heavy. `Transcriber` is an `actor`,
 //       which gives it its own background execution context automatically —
 //       see the big comment at the top of Transcriber.swift for why.
-//    3. Notifying (Stage 4) — fast and local, so `Notifier` deliberately stays
-//       on the main actor instead; see the comment at the top of that file.
+//    3. Notifications — main-actor cooldown state, local submission, and optional
+//       asynchronous network delivery; see Notifier.swift.
 //    4. UI updates — SwiftUI requires these on the main thread, always.
 //
-//  This whole class is marked `@MainActor`, which tells Swift "every method and
-//  property here runs on the main thread". That makes UI updates automatically
+//  This class inherits the project's `MainActor` default, so every method and
+//  property here runs on the main thread. That makes UI updates automatically
 //  safe. The price is that anything arriving from a background queue must hop
 //  onto the main actor first — that's what the `Task { @MainActor in ... }` in
 //  `handleCapturedChunk` is doing.
@@ -119,6 +119,7 @@ final class MeetingCoordinator {
         case idle
         case starting
         case listening
+        case stopping
         case failed(String)
 
         var label: String {
@@ -126,6 +127,7 @@ final class MeetingCoordinator {
             case .idle:      return "Idle"
             case .starting:  return "Starting…"
             case .listening: return "Listening"
+            case .stopping:  return "Stopping…"
             case .failed:    return "Problem"
             }
         }
@@ -133,7 +135,7 @@ final class MeetingCoordinator {
         var color: Color {
             switch self {
             case .idle:      return .secondary
-            case .starting:  return .orange
+            case .starting, .stopping: return .orange
             case .listening: return .green
             case .failed:    return .red
             }
@@ -162,6 +164,19 @@ final class MeetingCoordinator {
 
     private(set) var status: Status = .idle
     private(set) var logEntries: [LogEntry] = []
+    /// Session-only diagnostic opt-in. Never persisted or written to OS logs.
+    var showTranscriptText = false {
+        didSet {
+            if !showTranscriptText {
+                logEntries.removeAll { entry in
+                    switch entry.kind {
+                    case .transcript, .match: return true
+                    default: return false
+                    }
+                }
+            }
+        }
+    }
     private(set) var chunkCount: Int = 0
     private(set) var totalSecondsCaptured: Double = 0
     private(set) var hasScreenRecordingPermission: Bool = AudioCapture.hasPermission()
@@ -174,7 +189,7 @@ final class MeetingCoordinator {
     private(set) var transcriberState: TranscriberState = .loading
     private(set) var notificationPermissionState: NotificationPermissionState = .notRequested
 
-    var isRunning: Bool { status == .listening || status == .starting }
+    var isRunning: Bool { status == .listening || status == .starting || status == .stopping }
 
     /// The live, editable configuration. SettingsView binds directly to this
     /// (e.g. `$coordinator.config.myName`), and every edit runs through
@@ -188,6 +203,7 @@ final class MeetingCoordinator {
             // reading Config each time, so a change here has to be pushed in.
             notifier.cooldownSeconds = config.notificationCooldownSeconds
             notifier.ntfyTopic = config.ntfyTopic
+            notifier.ntfyEnabled = config.ntfyEnabled
 
             // Reloading the whisper model takes real time (reading a large file
             // off disk) and briefly stops transcription, so only do it when the
@@ -208,6 +224,8 @@ final class MeetingCoordinator {
     /// force-unwrapped) because there's a real window — the second or so after
     /// launch — where the model genuinely isn't loaded yet.
     private var transcriber: Transcriber?
+    private var transcriptionGate = TranscriptionGate()
+    private var modelLoadGeneration = 0
 
     /// Rebuilt from the current `config` on every access rather than cached,
     /// so a Settings edit to `myName`, `nameVariants`, or `fuzzyMatchThreshold`
@@ -236,7 +254,7 @@ final class MeetingCoordinator {
         self.config = config
         self.capture = AudioCapture(chunkDurationSeconds: config.chunkDurationSeconds)
         self.notifier = Notifier(cooldownSeconds: config.notificationCooldownSeconds,
-                                  ntfyTopic: config.ntfyTopic)
+                                  ntfyTopic: config.ntfyTopic, ntfyEnabled: config.ntfyEnabled)
 
         // These closures fire on AudioCapture's background queue. `[weak self]`
         // avoids a retain cycle (capture holds the closure, the closure holds self,
@@ -253,24 +271,12 @@ final class MeetingCoordinator {
             }
         }
 
-        // Load the whisper model and ask for notification permission now, as
-        // soon as the app launches, rather than waiting for the user to press
-        // Start. Both take a moment (model loading reads a ~150 MB file off
-        // disk; the permission prompt needs a human to click something) — doing
-        // them here means both are already resolved by the time a real match
-        // happens during a meeting.
-        //
-        // `async let` runs the two at the same time rather than one after the
-        // other — they don't depend on each other, so there's no reason to
-        // make one wait for the other to finish first.
-        Task {
-            async let transcriberLoad: Void = loadTranscriber()
-            async let notificationRequest: Void = requestNotificationPermission()
-            _ = await (transcriberLoad, notificationRequest)
-        }
+        // Model loading reports missing weights without capturing audio or
+        // requesting system permission. Permission prompts wait for Start.
+        Task { await loadTranscriber() }
     }
 
-    /// Requests notification permission once, at startup. `Notifier` shows the
+    /// Requests notification permission after the user starts listening. `Notifier` shows the
     /// system permission prompt the first time this runs; if the user already
     /// answered it in a previous launch, this just reflects that answer back.
     private func requestNotificationPermission() async {
@@ -286,12 +292,20 @@ final class MeetingCoordinator {
     /// function's job is just to reflect the outcome into `transcriberState` for
     /// the UI.
     private func loadTranscriber() async {
+        modelLoadGeneration += 1
+        let generation = modelLoadGeneration
+        let modelSize = config.whisperModelSize
+        transcriptionGate.invalidate()
+        transcriber = nil
         transcriberState = .loading
         do {
-            transcriber = try await Transcriber.load(modelSize: config.whisperModelSize)
+            let loaded = try await Transcriber.load(modelSize: modelSize)
+            guard generation == modelLoadGeneration else { return }
+            transcriber = loaded
             transcriberState = .ready
-            appendLog(.info, "Loaded whisper model (\(config.whisperModelSize.rawValue)).")
+            appendLog(.info, "Loaded whisper model (\(modelSize.rawValue)).")
         } catch {
+            guard generation == modelLoadGeneration else { return }
             transcriberState = .failed(error.localizedDescription)
             appendLog(.error, "Could not load whisper model: \(error.localizedDescription)")
         }
@@ -302,6 +316,7 @@ final class MeetingCoordinator {
     func start() async {
         guard !isRunning else { return }
 
+        transcriptionGate.invalidate()
         status = .starting
         appendLog(.info, "Requesting Screen Recording permission if needed…")
 
@@ -315,6 +330,7 @@ final class MeetingCoordinator {
             return
         }
 
+        await requestNotificationPermission()
         do {
             try await capture.start()
             status = .listening
@@ -327,6 +343,9 @@ final class MeetingCoordinator {
     }
 
     func stop() async {
+        guard status == .listening else { return }
+        status = .stopping
+        transcriptionGate.invalidate()
         await capture.stop()
         status = .idle
         appendLog(.info, "Stopped. Captured \(format(totalSecondsCaptured))s in total this session.")
@@ -334,9 +353,7 @@ final class MeetingCoordinator {
 
     /// Called when the window closes / app quits so we don't leave a stream running.
     func shutdown() async {
-        guard isRunning else { return }
-        await capture.stop()
-        status = .idle
+        await stop()
     }
 
     func refreshPermissionStatus() {
@@ -358,8 +375,8 @@ final class MeetingCoordinator {
     /// run *before* there's a `self` to call it on — it's used as `init`'s
     /// default argument value, so the app can just say `MeetingCoordinator()`
     /// and automatically get whatever was saved last time.
-    static func loadPersistedConfig() -> Config {
-        guard let data = UserDefaults.standard.data(forKey: configDefaultsKey),
+    static func loadPersistedConfig(defaults: UserDefaults = .standard) -> Config {
+        guard let data = defaults.data(forKey: configDefaultsKey),
               let decoded = try? JSONDecoder().decode(Config.self, from: data) else {
             return .default
         }
@@ -384,6 +401,7 @@ final class MeetingCoordinator {
     /// One completed chunk of 16 kHz mono audio has arrived. Runs on the main
     /// actor (that's what makes it safe to update `@Observable` properties here).
     private func handleCapturedChunk(_ samples: [Float]) {
+        guard status == .listening else { return }
         let seconds = Double(samples.count) / AudioCapture.whisperSampleRate
 
         chunkCount += 1
@@ -402,6 +420,11 @@ final class MeetingCoordinator {
             return
         }
 
+        guard let ticket = transcriptionGate.begin() else {
+            appendLog(.warning, "Skipped chunk #\(thisChunkNumber) — transcription still busy.")
+            return
+        }
+
         // `Task { await ... }` starts the transcription and returns immediately;
         // `handleCapturedChunk` itself does not wait for it, so audio capture is
         // never blocked by a slow transcription. Because `Transcriber` is an
@@ -409,8 +432,13 @@ final class MeetingCoordinator {
         // class is main-actor-isolated, execution automatically hops back to the
         // main thread after `await` completes — which is why it's safe to touch
         // `appendLog` (a main-actor property) again right after it.
+        let handoffTime = ContinuousClock.now
         Task {
             let result = await transcriber.transcribe(samples)
+            guard transcriptionGate.finish(ticket), status == .listening else { return }
+            let elapsed = handoffTime.duration(to: .now).components
+            let milliseconds = Double(elapsed.seconds) * 1_000 + Double(elapsed.attoseconds) / 1e15
+            appendLog(.info, "Chunk #\(thisChunkNumber): handoff → result \(Int(milliseconds.rounded())) ms (excludes audio collection).")
             handleTranscriptionResult(result, chunkNumber: thisChunkNumber)
         }
     }
@@ -420,7 +448,8 @@ final class MeetingCoordinator {
     private func handleTranscriptionResult(_ result: TranscriptionResult, chunkNumber: Int) {
         switch result {
         case .text(let text):
-            appendLog(.transcript, "Chunk #\(chunkNumber): \"\(text)\"")
+            appendLog(.transcript, ActivityMessages.transcript(text, chunk: chunkNumber,
+                                                               includeText: showTranscriptText))
             checkForNameMatch(in: text)
         case .noSpeechDetected:
             appendLog(.quiet, "Chunk #\(chunkNumber): (no speech detected)")
@@ -438,15 +467,14 @@ final class MeetingCoordinator {
     private func checkForNameMatch(in text: String) {
         guard let match = nameMatcher.findMatch(in: text) else { return }
 
-        let confidence = Int(match.confidence.rounded())
-        appendLog(.match,
-                  "Possible match: '\(match.matchedText)' (confidence \(confidence)) "
-                  + "in: '\(match.snippet)'")
+        appendLog(.match, ActivityMessages.match(match, includeText: showTranscriptText))
 
         // Notifier itself decides whether this actually goes out (permission,
         // cooldown) — our job here is just to reflect whatever it decided into
         // the log, so cooldown/threshold tuning has something to look at.
+        let revision = transcriptionGate.revision
         Task {
+            guard revision == transcriptionGate.revision, status == .listening else { return }
             let outcome = await notifier.notify(match: match)
             handleNotificationOutcome(outcome)
         }
@@ -466,6 +494,7 @@ final class MeetingCoordinator {
     }
 
     private func handleStreamStopped(_ error: Error) {
+        transcriptionGate.invalidate()
         status = .failed("Audio stream stopped")
         appendLog(.error, "The audio stream stopped: \(error.localizedDescription)")
     }
@@ -474,7 +503,7 @@ final class MeetingCoordinator {
 
     /// Loudest sample in the chunk. Near 0 means silence; a normal meeting voice
     /// lands somewhere around 0.05–0.5.
-    private static func peakLevel(of samples: [Float]) -> Float {
+    static func peakLevel(of samples: [Float]) -> Float {
         samples.reduce(0) { max($0, abs($1)) }
     }
 

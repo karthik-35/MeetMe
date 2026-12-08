@@ -103,8 +103,8 @@ enum AudioCaptureError: LocalizedError {
 nonisolated final class AudioCapture: NSObject, @unchecked Sendable {
     // `@unchecked Sendable` = "I promise this is safe to use from several threads,
     // and I'm taking responsibility for it rather than having the compiler prove it."
-    // The promise holds because every piece of mutable state below is only ever
-    // touched from `sampleQueue`, which is serial (one task at a time).
+    // Conversion and sample state are confined to sampleQueue; stream lifecycle
+    // is main-actor isolated. Callbacks are configured once before capture starts.
 
     // MARK: Constants
 
@@ -134,7 +134,7 @@ nonisolated final class AudioCapture: NSObject, @unchecked Sendable {
     /// Serial == one callback at a time == the state below needs no locking.
     private let sampleQueue = DispatchQueue(label: "com.karthik.MeetMe.audio", qos: .userInitiated)
 
-    private var stream: SCStream?
+    @MainActor private var stream: SCStream?
 
     /// Samples collected so far but not yet long enough to make a full chunk.
     /// Only ever touched from `sampleQueue`.
@@ -201,7 +201,7 @@ nonisolated final class AudioCapture: NSObject, @unchecked Sendable {
 
     /// Begins capturing system audio. Throws an `AudioCaptureError` you can show
     /// to the user directly.
-    func start() async throws {
+    @MainActor func start() async throws {
         guard stream == nil else { return }   // already running — nothing to do
 
         // 1. Ask macOS what we're allowed to capture. This throws if the Screen
@@ -258,20 +258,26 @@ nonisolated final class AudioCapture: NSObject, @unchecked Sendable {
     }
 
     /// Stops capturing and releases everything. Safe to call when not running.
-    func stop() async {
+    @MainActor func stop() async {
         guard let stream else { return }
         self.stream = nil
 
         try? await stream.stopCapture()
 
-        // Clear leftovers on the same queue that fills them, so we can't race.
-        sampleQueue.async { [weak self] in
-            self?.pendingSamples.removeAll()
-            self?.converter = nil
-            self?.converterInputFormat = nil
-        }
+        await resetAudioState()
 
         log.info("Audio capture stopped.")
+    }
+
+    private func resetAudioState() async {
+        await withCheckedContinuation { continuation in
+            sampleQueue.async { [self] in
+                pendingSamples.removeAll()
+                converter = nil
+                converterInputFormat = nil
+                continuation.resume()
+            }
+        }
     }
 }
 
@@ -307,7 +313,7 @@ nonisolated extension AudioCapture: SCStreamOutput {
     ///
     /// Returns `nil` rather than throwing: a single dropped buffer out of hundreds
     /// per second is not worth interrupting the pipeline over.
-    private func convertToWhisperFormat(_ sampleBuffer: CMSampleBuffer) -> [Float]? {
+    func convertToWhisperFormat(_ sampleBuffer: CMSampleBuffer) -> [Float]? {
         // The buffer describes its own format; we read it rather than assuming,
         // because macOS is free to hand us something other than what we asked for.
         guard var asbd = sampleBuffer.formatDescription?.audioStreamBasicDescription,
@@ -351,27 +357,31 @@ nonisolated extension AudioCapture: SCStreamOutput {
             // buffer into the callback below. It's safe because that callback runs
             // synchronously on this very thread, before `convert` returns.
             nonisolated(unsafe) let bufferForConverter = inputBuffer
-            let status = converter.convert(to: outputBuffer, error: &conversionError) { _, statusOut in
-                if hasSuppliedInput {
-                    statusOut.pointee = .noDataNow
-                    return nil
+            var converted: [Float] = []
+            while true {
+                let status = converter.convert(to: outputBuffer, error: &conversionError) { _, statusOut in
+                    if hasSuppliedInput {
+                        statusOut.pointee = .noDataNow
+                        return nil
+                    }
+                    hasSuppliedInput = true
+                    statusOut.pointee = .haveData
+                    return bufferForConverter
                 }
-                hasSuppliedInput = true
-                statusOut.pointee = .haveData
-                return bufferForConverter
-            }
 
-            // `.inputRanDry` is the expected, healthy outcome here — it just means
-            // "I converted everything you gave me". Only `.error` is a real problem.
-            guard status != .error, let channels = outputBuffer.floatChannelData else {
-                if let conversionError {
-                    log.error("Conversion failed: \(conversionError.localizedDescription)")
+                guard status != .error, let channels = outputBuffer.floatChannelData else {
+                    if let conversionError {
+                        log.error("Conversion failed: \(conversionError.localizedDescription)")
+                    }
+                    return
                 }
-                return
+                converted.append(contentsOf: UnsafeBufferPointer(start: channels[0],
+                                                                  count: Int(outputBuffer.frameLength)))
+                // A full output buffer may leave converted audio inside the
+                // converter. Drain it before accepting the next capture buffer.
+                guard status == .haveData, outputBuffer.frameLength > 0 else { break }
             }
-
-            result = Array(UnsafeBufferPointer(start: channels[0],
-                                               count: Int(outputBuffer.frameLength)))
+            result = converted
         }
 
         return result
@@ -383,7 +393,11 @@ nonisolated extension AudioCapture: SCStreamOutput {
 nonisolated extension AudioCapture: SCStreamDelegate {
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         log.error("Stream stopped unexpectedly: \(error.localizedDescription)")
-        self.stream = nil
-        onStreamStopped?(error)
+        Task { @MainActor [weak self] in
+            guard let self, self.stream === stream else { return }
+            self.stream = nil
+            await self.resetAudioState()
+            self.onStreamStopped?(error)
+        }
     }
 }

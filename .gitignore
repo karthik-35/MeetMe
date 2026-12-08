@@ -1,0 +1,33 @@
+# Xcode and local build state
+.DS_Store
+xcuserdata/
+*.xcuserstate
+DerivedData/
+build/
+.build/
+*.xcresult
+*.xcarchive/
+*.app/
+*.dSYM/
+*.log
+
+# All whisper.cpp headers, source, archives and build outputs are generated.
+MeetMe/ThirdParty/whisper/
+
+# Models and potentially sensitive generated data, anywhere in the checkout
+*.bin
+*.wav
+*.mp3
+*.m4a
+*.caf
+*.pcm
+*.flac
+recordings/
+transcripts/
+*.transcript
+*.transcript.txt
+*.transcript.json
+.env
+.env.*
+!.env.example
+local-config.*

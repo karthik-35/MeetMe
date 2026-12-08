@@ -111,13 +111,21 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
 
+                Toggle("Enable phone alerts via ntfy.sh", isOn: $coordinator.config.ntfyEnabled)
                 VStack(alignment: .leading) {
                     TextField("ntfy.sh topic", text: $coordinator.config.ntfyTopic)
                         .textFieldStyle(.roundedBorder)
-                    Text("Posts to ntfy.sh/<topic> so a match also reaches your phone. Leave blank to skip phone alerts.")
+                    Text("Optional: sends the surrounding transcript snippet to ntfy.sh. Public topics can be read by anyone who knows the name. Use up to 64 letters, digits, _ or -. Leave blank for local-only alerts.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+            }
+
+            Section("Activity Privacy") {
+                Toggle("Show transcript text in Activity", isOn: $coordinator.showTranscriptText)
+                Text("Off by default each launch. Turning it off removes transcript and match entries. Local notifications still contain a snippet; phone alerts send it externally only when enabled.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section("Whisper Model") {

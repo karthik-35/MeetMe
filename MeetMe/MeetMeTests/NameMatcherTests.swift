@@ -100,4 +100,21 @@ struct NameMatcherTests {
         let looseMatcher = NameMatcher(config: loose)
         #expect(looseMatcher.findMatch(in: "is karthek on the call") != nil)
     }
+    @Test("Empty names and punctuation-only transcripts cannot match")
+    func emptyInputs() {
+        var config = testConfig()
+        config.myName = ""
+        config.nameVariants = ["", "---"]
+        #expect(NameMatcher(config: config).findMatch(in: "karthik") == nil)
+        #expect(NameMatcher(config: testConfig()).findMatch(in: "... !!!") == nil)
+        #expect(NameMatcher(config: testConfig()).findMatch(in: "") == nil)
+    }
+
+    @Test("Case and surrounding punctuation normalize correctly")
+    func punctuationAndCase() {
+        let result = NameMatcher(config: testConfig()).findMatch(in: "Hello, KARTHIK!")
+        #expect(result?.confidence == 100)
+        #expect(result?.matchedText == "KARTHIK")
+    }
+
 }

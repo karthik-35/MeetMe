@@ -15,9 +15,8 @@
 //  and every function in it becomes directly callable, as if it were Swift.
 //
 //  The actual compiled code — five static libraries under ThirdParty/whisper/lib —
-//  was built once, ahead of time, from the whisper.cpp source with plain `cmake`
-//  (see ThirdParty/whisper/README.md if you added one, or the project notes for
-//  the exact commands). Xcode links them in via LIBRARY_SEARCH_PATHS + OTHER_LDFLAGS
+//  is built from a pinned source archive by `scripts/setup_whisper.sh`. Xcode
+//  links them via LIBRARY_SEARCH_PATHS + OTHER_LDFLAGS
 //  build settings; there is no Swift source involved on that side at all.
 //
 //  ─────────────────────────────────────────────────────────────────────────────
@@ -139,7 +138,7 @@ actor Transcriber {
 
         return try await Task.detached(priority: .userInitiated) {
             var contextParams = whisper_context_default_params()
-            contextParams.use_gpu = false   // we built whisper.cpp CPU-only (no Metal) — see ThirdParty notes
+            contextParams.use_gpu = false   // we built whisper.cpp CPU + Accelerate (no Metal) — see scripts/setup_whisper.sh
 
             guard let context = whisper_init_from_file_with_params(modelPath, contextParams) else {
                 throw TranscriberError.couldNotLoadModel
@@ -158,7 +157,9 @@ actor Transcriber {
     static var modelsDirectory: URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory,
                                                    in: .userDomainMask)[0]
-        return appSupport.appendingPathComponent("MeetMe/Models", isDirectory: true)
+        let directory = appSupport.appendingPathComponent("MeetMe/Models", isDirectory: true)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
     }
 
     private static func resolvedModelPath(for modelSize: WhisperModelSize) throws -> String {

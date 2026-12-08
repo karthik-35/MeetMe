@@ -1,0 +1,66 @@
+name: macOS build and tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: macOS 26 / Xcode 26.6 / arm64
+    runs-on: macos-26
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify toolchain
+        run: |
+          set -euo pipefail
+          test -d "$DEVELOPER_DIR" || { echo "::error::Xcode 26.6 is missing from the runner image"; exit 1; }
+          test "$(uname -m)" = arm64 || { echo "::error::This job requires an arm64 runner"; exit 1; }
+          xcodebuild -version
+          xcrun swift --version
+          cmake --version
+
+      # No model download, cache, Apple account, certificate, or repository secret.
+      # setup_whisper.sh verifies the pinned source archive's SHA-256 every run.
+      - name: Bootstrap whisper.cpp and ggml
+        run: bash scripts/setup_whisper.sh
+
+      - name: Build Debug without Xcode code signing
+        run: |
+          xcodebuild build \
+            -project MeetMe/MeetMe.xcodeproj -scheme MeetMe -configuration Debug \
+            -destination 'platform=macOS,arch=arm64' -derivedDataPath .build/ci \
+            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM=
+
+      - name: Run the full automated test suite without Xcode code signing
+        run: |
+          xcodebuild test \
+            -project MeetMe/MeetMe.xcodeproj -scheme MeetMe -configuration Debug \
+            -destination 'platform=macOS,arch=arm64' -derivedDataPath .build/ci \
+            -resultBundlePath .build/ci-tests.xcresult \
+            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM=
+
+      - name: Build Release without Xcode code signing
+        run: |
+          xcodebuild build \
+            -project MeetMe/MeetMe.xcodeproj -scheme MeetMe -configuration Release \
+            -destination 'platform=macOS,arch=arm64' -derivedDataPath .build/ci \
+            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM=

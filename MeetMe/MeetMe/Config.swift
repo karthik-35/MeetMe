@@ -29,12 +29,12 @@ nonisolated enum WhisperModelSize: String, CaseIterable, Identifiable, Codable, 
 
     var id: String { rawValue }
 
-    /// The filename whisper.cpp uses for the English-only quantised models.
+    /// The filename whisper.cpp uses for the English-only models.
     /// ASSUMPTION: you're only ever spoken about in English meetings. If you need
     /// multilingual, drop the `.en` and use e.g. `ggml-base.bin`.
     var modelFilename: String { "ggml-\(rawValue).en.bin" }
 
-    /// Rough guidance so you can pick sensibly. Measured on Apple Silicon.
+    /// Approximate model sizes; speed and accuracy depend on the workload.
     var humanDescription: String {
         switch self {
         case .tiny:  return "Fastest, least accurate (~75 MB)"
@@ -47,40 +47,13 @@ nonisolated enum WhisperModelSize: String, CaseIterable, Identifiable, Codable, 
 /// `Sendable` means "safe to hand between threads" — this struct is just values,
 /// so it qualifies, which lets the background audio code read it. `Codable`
 /// lets MeetingCoordinator serialize it to JSON for UserDefaults.
-struct Config: Sendable, Codable {
+nonisolated struct Config: Sendable, Codable {
 
     // MARK: - Who we're listening for
 
-    /// Your name, as you'd spell it.
-    var myName: String = "Karthik"
-
-    /// Common ways speech-to-text mangles the name. Whisper writes down what it
-    /// *heard*, so a colleague saying "car-teek" often lands in the transcript as
-    /// literally "car teak" or "cartier". Every string here is compared against
-    /// the transcript, so add whatever you see go wrong in real meetings.
-    ///
-    /// "cartik" was added after real Stage 2 testing: whisper's base.en model
-    /// transcribed both "Karthik" and "Kar-teek" as "Cartik" — a completely
-    /// different spelling that NameMatcher's fuzzy scoring alone would never
-    /// have connected back to "Karthik" (see NameMatcher.swift for why). The
-    /// rest of the new entries are the same mishearing pattern (k → c, dropped
-    /// "h") applied preemptively to the other spellings already in this list.
-    ///
-    /// Keep these lowercase — the matcher lowercases everything before comparing.
-    var nameVariants: [String] = [
-        "karthik",
-        "kartik",
-        "car-teek",
-        "kar-tick",
-        "kar-theek",
-        "kartick",
-        "karthick",
-        "car tick",
-        "cartik",
-        "kartic",
-        "karthic",
-        "khartik",
-    ]
+    /// Configure these in Settings before listening. No personal defaults ship.
+    var myName: String = ""
+    var nameVariants: [String] = []
 
     // MARK: - Audio capture (Stage 1)
 
@@ -115,7 +88,34 @@ struct Config: Sendable, Codable {
     /// that topic, which is how a match reaches your phone rather than just
     /// this Mac's own Notification Center. Leave blank to skip phone alerts
     /// entirely; the local macOS notification still fires either way.
-    var ntfyTopic: String = "karthik-meetingping"
+    var ntfyTopic: String = ""
+    /// External delivery requires an explicit opt-in, in addition to a topic.
+    var ntfyEnabled = false
+
+    init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case myName, nameVariants, chunkDurationSeconds, whisperModelSize
+        case fuzzyMatchThreshold, notificationCooldownSeconds, ntfyTopic, ntfyEnabled
+    }
+
+    init(from decoder: Decoder) throws {
+        self.init()
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        myName = try values.decodeIfPresent(String.self, forKey: .myName) ?? myName
+        nameVariants = try values.decodeIfPresent([String].self, forKey: .nameVariants) ?? nameVariants
+        chunkDurationSeconds = try values.decodeIfPresent(Double.self, forKey: .chunkDurationSeconds) ?? chunkDurationSeconds
+        whisperModelSize = try values.decodeIfPresent(WhisperModelSize.self, forKey: .whisperModelSize) ?? whisperModelSize
+        fuzzyMatchThreshold = try values.decodeIfPresent(Double.self, forKey: .fuzzyMatchThreshold) ?? fuzzyMatchThreshold
+        notificationCooldownSeconds = try values.decodeIfPresent(Double.self, forKey: .notificationCooldownSeconds) ?? notificationCooldownSeconds
+        let consent = try values.decodeIfPresent(Bool.self, forKey: .ntfyEnabled)
+        ntfyEnabled = consent ?? false
+        // Older settings predate explicit external-delivery consent. Preserve
+        // recognition settings, but require a new topic and opt-in on upgrade.
+        if consent != nil {
+            ntfyTopic = try values.decodeIfPresent(String.self, forKey: .ntfyTopic) ?? ""
+        }
+    }
 
     // MARK: -
 

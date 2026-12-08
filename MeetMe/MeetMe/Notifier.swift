@@ -12,8 +12,8 @@
 //  This project defaults every type to the main actor unless it opts out — and
 //  you've seen several files opt out (AudioCapture, Transcriber, NameMatcher)
 //  because they do slow or background-queue work. Notifier is the opposite
-//  case: posting a notification is fast, local, and network-free, so there's no
-//  benefit to running it off the main thread. Staying on the main actor also
+//  case: local notification submission and async network I/O do not need a separate
+//  worker actor. Staying on the main actor also
 //  means the cooldown check-then-update below can never race with itself —
 //  MeetingCoordinator (also main-actor) is the only thing that ever calls this,
 //  one match at a time.
@@ -45,25 +45,27 @@ final class Notifier {
 
     /// Your ntfy.sh topic. Same "just write the new value in" pattern as
     /// `cooldownSeconds` above — MeetingCoordinator pushes Config edits here.
+    var ntfyEnabled: Bool
     var ntfyTopic: String
 
-    /// When the last notification actually went out. `nil` until the first one
+    /// When the last notification attempt began. `nil` until the first one
     /// does, so the very first match is never held back by a cooldown that
     /// hasn't started yet.
     private var lastNotificationDate: Date?
 
     private(set) var hasPermission = false
 
-    init(cooldownSeconds: TimeInterval, ntfyTopic: String) {
+    init(cooldownSeconds: TimeInterval, ntfyTopic: String, ntfyEnabled: Bool) {
         self.cooldownSeconds = cooldownSeconds
         self.ntfyTopic = ntfyTopic
+        self.ntfyEnabled = ntfyEnabled
     }
 
     // MARK: - Permission
 
     /// Asks for notification permission, showing the system prompt the first
     /// time this runs. Like Screen Recording, this is a one-time grant — call
-    /// it once at app startup so it's already resolved by the time a real
+    /// it when the user starts listening, before a real
     /// match happens.
     @discardableResult
     func requestPermission() async -> Bool {
@@ -144,51 +146,36 @@ final class Notifier {
         return localOutcome
     }
 
-    /// Posts to ntfy.sh (https://ntfy.sh/docs/publish/) so the alert reaches
-    /// a subscribed phone, not just this Mac. Heavily logged with `print` —
-    /// temporary, deliberately loud diagnostics for confirming this actually
-    /// fires end to end; fine to dial back to `log.debug` once confirmed working.
+    /// Optional external delivery. Never log topics, snippets or response bodies.
     private func sendNtfyNotification(match: NameMatch) async {
-        let topic = ntfyTopic.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !topic.isEmpty else {
-            print("[ntfy] Skipped: no topic configured (Config.ntfyTopic is blank).")
-            return
+        guard let request = Self.ntfyRequest(topic: ntfyTopic, snippet: match.snippet, enabled: ntfyEnabled) else { return }
+        do {
+            let (_, response) = try await URLSession.shared.data(for: request)
+            if let response = response as? HTTPURLResponse,
+               !(200...299).contains(response.statusCode) {
+                log.error("ntfy.sh returned HTTP \(response.statusCode)")
+            }
+        } catch {
+            log.error("ntfy.sh delivery failed (details omitted for privacy).")
         }
+    }
 
-        guard let url = URL(string: "https://ntfy.sh/\(topic)") else {
-            print("[ntfy] Skipped: '\(topic)' did not form a valid URL.")
-            return
-        }
-
+    /// Restrict topics to one path segment; reject queries, fragments and URLs.
+    /// A configured topic sends the surrounding transcript snippet to ntfy.sh.
+    static func ntfyRequest(topic: String, snippet: String, enabled: Bool = false) -> URLRequest? {
+        guard enabled else { return nil }
+        let topic = topic.trimmingCharacters(in: .whitespacesAndNewlines)
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
+        guard !topic.isEmpty, topic.count <= 64, topic.unicodeScalars.allSatisfy({ allowed.contains($0) }),
+              let url = URL(string: "https://ntfy.sh/\(topic)") else { return nil }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
-        request.httpBody = Data(match.snippet.utf8)
+        request.timeoutInterval = 15
+        request.httpBody = Data(snippet.utf8)
         request.setValue("Your name was mentioned!", forHTTPHeaderField: "Title")
         request.setValue("default", forHTTPHeaderField: "Priority")
         request.setValue("loudspeaker", forHTTPHeaderField: "Tags")
-
-        print("[ntfy] POST \(url.absoluteString)  topic='\(topic)'  body='\(match.snippet)'")
-
-        do {
-            let (responseData, response) = try await URLSession.shared.data(for: request)
-            let responseText = String(data: responseData, encoding: .utf8) ?? "<non-UTF8 body, \(responseData.count) bytes>"
-            if let httpResponse = response as? HTTPURLResponse {
-                print("[ntfy] Response: HTTP \(httpResponse.statusCode) — \(responseText)")
-                if !(200...299).contains(httpResponse.statusCode) {
-                    log.error("ntfy.sh returned HTTP \(httpResponse.statusCode): \(responseText)")
-                }
-            } else {
-                print("[ntfy] Response was not HTTP: \(response) — body: \(responseText)")
-            }
-        } catch {
-            // A sandboxed app missing com.apple.security.network.client fails
-            // right here, typically with a "not permitted" / "not connected"
-            // NSURLError before any packet leaves the machine — that failure
-            // looks identical to a real offline network, which is why this is
-            // printed rather than silently caught.
-            print("[ntfy] Request failed: \(error)")
-            log.error("ntfy.sh request failed: \(error.localizedDescription)")
-        }
+        return request
     }
 
     /// The cooldown decision, pulled out as a pure function (no `self`, no I/O,

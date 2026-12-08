@@ -11,7 +11,7 @@
 //  compiles this header, and makes everything below available to every .swift
 //  file in the target automatically (no `import` statement required).
 //
-//  whisper.h itself lives in ThirdParty/whisper/include/, which is added to
+//  whisper.h itself lives in ThirdParty/whisper/generated/include/, which is added to
 //  HEADER_SEARCH_PATHS so the #include below can find it.
 //
 

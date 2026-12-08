@@ -111,7 +111,7 @@ struct ContentView: View {
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundStyle(.green)
                     .font(.caption)
-                Text("Whisper model ready (\(Config.default.whisperModelSize.rawValue))")
+                Text("Whisper model ready (\(coordinator.config.whisperModelSize.rawValue))")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             case .failed:
@@ -197,6 +197,7 @@ struct ContentView: View {
                     }
                 }
             }
+            .disabled(coordinator.status == .starting || coordinator.status == .stopping)
             .keyboardShortcut(.defaultAction)
             .controlSize(.large)
 
